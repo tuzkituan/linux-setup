@@ -22,12 +22,18 @@ check_ssh() {
 }
 
 run_ssh() {
+  # Minimal installs (Arch, containers) may not have ssh-keygen yet.
+  have_cmd ssh-keygen || case $DISTRO in
+    fedora)     pm_install openssh-clients ;;
+    ubuntu|pop) pm_install openssh-client ;;
+    arch)       pm_install openssh ;;
+  esac || return 1
   ensure_dir "$HOME/.ssh" 700
 
   _ssh_try_restore
-  _ssh_ensure_key "$KEY_PERSONAL" "$GIT_PERSONAL_EMAIL" personal
+  _ssh_ensure_key "$KEY_PERSONAL" "$GIT_PERSONAL_EMAIL" personal || return 1
   if _ssh_two; then
-    _ssh_ensure_key "$KEY_WORK" "$GIT_WORK_EMAIL" work
+    _ssh_ensure_key "$KEY_WORK" "$GIT_WORK_EMAIL" work || return 1
   fi
   _ssh_write_config
   _ssh_fix_perms
