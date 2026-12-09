@@ -50,8 +50,18 @@ log_init() {
 # Records are NUL-terminated, not newline-terminated: several of these span
 # multiple lines (an SSH public key under its instruction, a two-line command),
 # and splitting on newlines would turn one action into several checkboxes.
-todo() { printf '%s\0' "$*" >>"$TODO_FILE"; _tolog "TODO  $*"; }
-note() { printf '%s\0' "$*" >>"$NOTE_FILE"; _tolog "NOTE  $*"; }
+todo() { _append_once "$TODO_FILE" "$*"; _tolog "TODO  $*"; }
+note() { _append_once "$NOTE_FILE" "$*"; _tolog "NOTE  $*"; }
+
+# A step that is retried says the same thing again; keep each record once.
+# Compared in bash because records can span lines, which grep cannot match.
+_append_once() {
+  local file=$1 text=$2 r
+  if [[ -s $file ]]; then
+    while IFS= read -r -d '' r; do [[ $r == "$text" ]] && return 0; done <"$file"
+  fi
+  printf '%s\0' "$text" >>"$file"
+}
 
 set_status() {
   local name=$1 status=$2 detail=${3:-}
