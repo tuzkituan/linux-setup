@@ -81,7 +81,12 @@ select just those.
 | `git` * | git + gh, one identity or work/personal identities selected by clone URL |
 | `ssh` * | One GitHub SSH key per git account, host aliases, known_hosts, optional key upload |
 | `node` | nvm + Node LTS, corepack, bun |
+| `rust` | rustup with the stable toolchain; refreshes the managed PATH so cargo is found |
+| `android` | adb and fastboot, plus udev rules so phones work without root |
 | `editors` | VS Code |
+| `containers` | Podman and Distrobox |
+| `tauri` | Tauri 2 build libraries (WebKitGTK, appindicator, librsvg, xdo, OpenSSL) |
+| `gtkdev` | GTK 4 and libadwaita development headers |
 | `aicli` | Claude Code |
 | `nidm` | NIDM download manager, from its latest GitHub release package |
 | `chrome` | Google Chrome |
