@@ -12,7 +12,7 @@ REPORT="$LOG_DIR/report-$RUN_STAMP.md"
 TODO_FILE="$LOG_DIR/.todo-$RUN_STAMP"
 NOTE_FILE="$LOG_DIR/.note-$RUN_STAMP"
 
-declare -A STATUS_OF=()    # name -> OK | ALREADY | SKIPPED | FAILED | DRY
+declare -A STATUS_OF=()    # name -> OK | ALREADY | SKIPPED | FAILED | CANCELLED | DRY
 declare -A DETAIL_OF=()    # name -> short explanation
 declare -A ELAPSED_OF=()   # name -> seconds
 declare -a RAN_ORDER=()
@@ -55,9 +55,10 @@ note() { printf '%s\0' "$*" >>"$NOTE_FILE"; _tolog "NOTE  $*"; }
 
 set_status() {
   local name=$1 status=$2 detail=${3:-}
+  # A step run again (retry at the end) keeps its first place in the report.
+  [[ -n ${STATUS_OF[$name]:-} ]] || RAN_ORDER+=("$name")
   STATUS_OF[$name]=$status
   DETAIL_OF[$name]=$detail
-  RAN_ORDER+=("$name")
 }
 
 _status_badge() {
@@ -66,6 +67,7 @@ _status_badge() {
     ALREADY) printf '%s%s ALREADY%s' "$C_GREY" "$S_OK" "$C_RESET" ;;
     SKIPPED) printf '%s%s SKIPPED%s' "$C_YELLOW" "$S_SKIP" "$C_RESET" ;;
     FAILED)  printf '%s%s FAILED %s' "$C_RED" "$S_BAD" "$C_RESET" ;;
+    CANCELLED) printf '%s%s CANCEL %s' "$C_YELLOW" "$S_SKIP" "$C_RESET" ;;
     DRY)     printf '%s%s DRY-RUN%s' "$C_BLUE" "$S_DOT" "$C_RESET" ;;
     NA)      printf '%s%s N/A    %s' "$C_GREY" "$S_DOT" "$C_RESET" ;;
     *)       printf '  %s   ' "$1" ;;
@@ -86,14 +88,14 @@ print_report() {
   fi
   for name in "${RAN_ORDER[@]}"; do
     status=${STATUS_OF[$name]}
-    [[ $status == FAILED ]] && failed+=("$name")
+    [[ $status == FAILED || $status == CANCELLED ]] && failed+=("$name")
     printf '  %s  %-22s %s%s%s\n' \
       "$(_status_badge "$status")" "$name" \
       "$C_DIM" "${DETAIL_OF[$name]:-${MOD_DESC[$name]:-}}" "$C_RESET"
   done
 
   local counts=""
-  for status in OK ALREADY SKIPPED FAILED DRY NA; do
+  for status in OK ALREADY SKIPPED FAILED CANCELLED DRY NA; do
     local n=0
     # n=$((n+1)) rather than ((n++)): post-increment evaluates to the OLD value,
     # so the first bump from 0 returns exit status 1 and set -e aborts the

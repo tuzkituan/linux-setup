@@ -9,8 +9,8 @@
 #
 set -euo pipefail
 # IFS is deliberately left at its default. Several places rely on splitting on
-# spaces: pkg_map returns multi-package strings, and the picker parses typed
-# input. A restricted IFS also makes "$*" join arguments with newlines, which
+# spaces: pkg_map returns multi-package strings, and mod_inputs is a space
+# separated list. A restricted IFS also makes "$*" join arguments with newlines, which
 # mangles every log line.
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,6 +55,8 @@ source "$ROOT/lib/util.sh"
 
 # shellcheck source=lib/log.sh
 source "$ROOT/lib/log.sh"
+# shellcheck source=lib/live.sh
+source "$ROOT/lib/live.sh"
 # shellcheck source=lib/pkg.sh
 source "$ROOT/lib/pkg.sh"
 # shellcheck source=lib/backup.sh
@@ -63,7 +65,7 @@ source "$ROOT/lib/backup.sh"
 # --- module registry ------------------------------------------------------
 declare -a MOD_ORDER=()
 declare -A MOD_DESC=() MOD_GROUP=() MOD_DEFAULT=() MOD_DISTROS=() MOD_FILE=()
-declare -A MOD_REQUIRED=() MOD_INPUTS=()
+declare -A MOD_REQUIRED=() MOD_INPUTS=() MOD_DONE=()
 declare -A SELECTED=()
 
 load_modules() {
@@ -222,27 +224,31 @@ input_label() {
   local who="Git"
   [[ ${GIT_ACCOUNTS:-} == 2 ]] && who="Personal git"
   case $1 in
-    GIT_ACCOUNTS)       echo "Git accounts on this machine (1 = one identity, 2 = personal + work)" ;;
+    GIT_ACCOUNTS)       echo "Git accounts" ;;
     GIT_PERSONAL_NAME)  echo "$who name" ;;
     GIT_PERSONAL_EMAIL) echo "$who email" ;;
     GIT_WORK_NAME)      echo "Work git name" ;;
     GIT_WORK_EMAIL)     echo "Work git email" ;;
-    GIT_EDITOR_CMD)     echo "Editor for commit messages (e.g. nano, vim, code --wait)" ;;
-    SSH_HOST_PERSONAL)  echo "SSH host alias for the personal account" ;;
-    SSH_HOST_WORK)      echo "SSH host alias for the work account" ;;
-    SSH_UPLOAD_KEYS)    echo "Upload the SSH key to GitHub with gh (when gh is signed in)" ;;
+    GIT_EDITOR_CMD)     echo "Commit editor" ;;
+    SSH_HOST_PERSONAL)  echo "Personal SSH alias" ;;
+    SSH_HOST_WORK)      echo "Work SSH alias" ;;
+    SSH_UPLOAD_KEYS)    echo "Upload SSH key with gh" ;;
     SHELL_CHOICE)       echo "Login shell" ;;
     OH_MY_ZSH)          echo "Install oh-my-zsh" ;;
-    UBUNTU_MIRROR)      echo "Ubuntu mirror (stock, list = first reachable of UBUNTU_MIRRORS, or a URL)" ;;
+    UBUNTU_MIRROR)      echo "Ubuntu mirror" ;;
     *)                  echo "$1" ;;
   esac
 }
 
+# One "value|description" per line; no output means a free-text answer.
 input_choices() {
   case $1 in
-    GIT_ACCOUNTS)              echo "1 2" ;;
-    SSH_UPLOAD_KEYS|OH_MY_ZSH) echo "yes no" ;;
-    SHELL_CHOICE)              echo "zsh bash fish" ;;
+    GIT_ACCOUNTS)    printf '%s\n' "1|One identity" "2|Personal + work, picked by clone URL" ;;
+    SHELL_CHOICE)    printf '%s\n' "zsh|" "bash|" "fish|nvm needs a plugin here" ;;
+    OH_MY_ZSH)       printf '%s\n' "yes|Themes and plugins" "no|Plain zsh" ;;
+    SSH_UPLOAD_KEYS) printf '%s\n' "yes|Only when gh is signed in" "no|Add it on github.com yourself" ;;
+    UBUNTU_MIRROR)   printf '%s\n' "stock|Keep archive.ubuntu.com" \
+                       "list|First reachable of UBUNTU_MIRRORS" "url|Enter a mirror URL" ;;
   esac
 }
 
@@ -294,12 +300,20 @@ collect_inputs() {
 
   local interactive=0
   ((ASSUME_YES == 0)) && [[ -r /dev/tty ]] && interactive=1
-  ((interactive)) && section "A few details"
+  ((interactive)) && section "Setup choices"
+  local -a opts
   for var in "${needed[@]}"; do
     input_applies "$var" || continue
     value=$(input_suggestion "$var")
     if ((interactive)); then
-      value=$(ask_value "$(input_label "$var")" "$value" "$(input_choices "$var")")
+      mapfile -t opts < <(input_choices "$var")
+      if ((${#opts[@]} > 0)); then
+        value=$(ask_choice "$(input_label "$var")" "$value" "${opts[@]}")
+      else
+        value=$(ask_value "$(input_label "$var")" "$value")
+      fi
+      # A mirror given by URL is asked for as text.
+      [[ $var == UBUNTU_MIRROR && $value == url ]] && value=$(ask_value "Mirror URL" "")
     fi
     if [[ -n $value ]]; then
       printf -v "$var" '%s' "$value"
@@ -326,7 +340,7 @@ run_step() {
     return 0
   fi
 
-  section "$desc"
+  section "[$STEP_NO/$STEP_TOTAL] $desc"
   local attempt=0
   while true; do
     attempt=$((attempt + 1))
@@ -349,6 +363,7 @@ run_step() {
     if ((rc == 0)); then
       ELAPSED_OF[$name]=$((SECONDS - started))
       set_status "$name" "$([[ $DRY_RUN -eq 1 ]] && echo DRY || echo OK)" "$desc"
+      save_duration "$name" "${ELAPSED_OF[$name]}"
       ok "$desc  ($(_fmt_secs "${ELAPSED_OF[$name]}"))"
       return 0
     fi
@@ -422,7 +437,31 @@ do_run() {
   fi
 
   section "Running ${#selected[@]} step(s) on $DISTRO_PRETTY"
+
+  # With a terminal: the live checklist, and a chance to run again whatever
+  # failed or was cancelled before the report.
+  if [[ -t 0 && -t 2 ]]; then
+    run_live "${selected[@]}"
+    local -a again
+    while ((ABORTED == 0 && ASSUME_YES == 0)); do
+      again=()
+      for name in "${selected[@]}"; do
+        case ${STATUS_OF[$name]:-}:${DETAIL_OF[$name]:-} in
+          FAILED:*|CANCELLED:*|SKIPPED:*"after a failure") again+=("$name") ;;
+        esac
+      done
+      ((${#again[@]} > 0)) || break
+      [[ $(ask_choice "${#again[@]} step(s) did not finish: ${again[*]}" retry \
+             "retry|Run them again now" "done|Finish and show the report") == retry ]] || break
+      run_live "${again[@]}"
+    done
+    return 0
+  fi
+
+  STEP_TOTAL=${#selected[@]}
+  STEP_NO=0
   for name in "${selected[@]}"; do
+    STEP_NO=$((STEP_NO + 1))
     run_step "$name" || break
   done
 }
@@ -491,9 +530,13 @@ main() {
     doctor) trap cleanup EXIT; REPORT_ON_EXIT=1; do_doctor; exit 0 ;;
   esac
 
+  load_durations
+  ((ASSUME_YES == 0)) && [[ -t 0 && -t 2 ]] && banner
+
   # Interactive picker when the user did not preselect anything.
   if ((ASSUME_YES == 0 && SELECT_ALL == 0 && REQUIRED_ONLY == 0)) && [[ -z $ONLY_LIST && -z $SKIP_LIST ]]; then
     if [[ -t 0 ]]; then
+      mark_done_steps
       picker || { say "Nothing to do."; exit 0; }
     else
       die "No steps selected and stdin is not a terminal. Use --all, --only or --yes."
